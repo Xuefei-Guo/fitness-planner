@@ -1,0 +1,16 @@
+"""启动入口: 运行 streamlit 应用"""
+import subprocess
+import sys
+from pathlib import Path
+
+
+def main():
+    app_path = Path(__file__).parent / "app.py"
+    subprocess.run(
+        [sys.executable, "-m", "streamlit", "run", str(app_path), "--server.port", "8501"],
+        check=True,
+    )
+
+
+if __name__ == "__main__":
+    main()
