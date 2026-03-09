@@ -2,6 +2,148 @@
 
 An AI-powered personalized fitness and nutrition planning application built with **Streamlit**, **LangGraph**, and **MCP (Model Context Protocol)**.
 
+## Application Pages
+
+
+### 1. Profile
+
+Collects all personal data needed to personalise the AI-generated plans.
+
+**Fields:**
+- Basic info: name, age, gender, height (cm), current weight (kg)
+- Activity level: Sedentary / Lightly Active / Moderately Active / Active / Very Active
+- Fitness goal: 🔥 Lose Fat / 💪 Gain Muscle / ⚖️ Maintain Shape / 🏃 Improve Endurance
+- Training days per week (slider: 1–6)
+- Health notes: injuries, dietary restrictions, contraindications
+
+On save, the profile is upserted in the database and key fields are synced to `st.session_state` for quick access by other pages within the same session.
+
+![Profile Page](images/profile.png)
+
+---
+
+### 2. Body Tracking
+
+Logs periodic body measurements and visualises historical trends.
+
+**Add New Record (collapsible form):**
+- Required: weight (kg) — BMI is auto-computed from stored height
+- Optional: body fat %, muscle mass (kg), waist / hip / chest circumferences (cm), free-text notes
+
+
+**Historical Trends:**
+- Weight trend line chart
+- Dual-axis chart: weight (primary Y) + body fat % (secondary Y)
+- Latest-record metric cards: weight, BMI, body fat %, recorded time
+
+![Body Tracking](images/bodyTracking1.png)
+![Body Tracking Charts](images/bodyTracking2.png)
+
+---
+
+### 3. Fitness Plan
+
+Displays the active AI-generated weekly training plan and triggers plan regeneration.
+
+**Plan display:**
+- Split type and weekly summary banner
+- Tab-per-weekday layout — each training day lists exercises with sets × reps, rest time, and coaching tips; rest days show a recovery reminder
+- "Progression Tips" expander with plan-level guidance
+
+**Generate New Plan:**
+- Adjust goal (Lose Fat / Gain Muscle / Maintain / Endurance), training days per week, and current weight
+- Triggers `run_plan(mode="full")` — the full LangGraph pipeline (profile analysis → fitness plan → nutrition plan)
+- A spinner with status message is shown during generation; the button is disabled to prevent duplicate submissions
+- On success, the new plan is saved to the database and the page refreshes immediately
+
+![Fitness Plan](images/fitnessPlan1.png)
+![Fitness Plan Detail](images/fitnessPlan2.png)
+
+---
+
+### 4. Nutrition Plan
+
+Displays the active AI-generated daily meal plan and triggers nutrition-only regeneration.
+
+**Plan display:**
+- Macro summary metric cards: daily calories, protein (g), carbohydrates (g), fat (g)
+- Macro distribution donut chart (calorie share: protein × 4 / carbs × 4 / fat × 9)
+- Tabs for Breakfast / Lunch / Dinner / Snack — each tab shows a food dataframe (food name, amount, calories, P/C/F) and a per-meal coaching tip
+- "Diet Tips" expander with plan-level dietary guidance
+
+**Generate New Nutrition Plan:**
+- Adjust goal and current weight
+- Triggers `run_plan(mode="nutrition")` — nutrition-only LangGraph pipeline (profile analysis → nutrition plan only), faster than regenerating the full plan
+- Same duplicate-submission guard as the Fitness Plan page
+
+![Nutrition Plan](images/nutritionPlan1.png)
+![Nutrition Plan Detail](images/nutritionPlan2.png)
+
+---
+
+### 5. Food Log
+
+Logs individual meal entries for any selected date and tracks cumulative daily intake.
+
+**Daily summary (top of page):**
+- Date picker — defaults to today; all data below updates when the date changes
+- Metric cards: today's calories (with delta vs. plan target), protein (g), carbohydrates (g), fat (g)
+- Bar chart of calories by meal type, with a dashed target-calorie reference line (from the active nutrition plan)
+
+**Add Food Entry form:**
+- Meal type: Breakfast / Lunch / Dinner / Snack
+- Food name (free text), amount (g)
+- Manual macro entry: calories (kcal), protein (g), carbohydrates (g), fat (g)
+- `logged_at` is stored as a UTC-naive datetime combining the selected date with the current wall-clock time, so entries always appear under the correct calendar day
+
+**Food log table:** full list of entries for the selected date, grouped by meal type.
+
+![Food Log](images/foodLog1.png)
+![Food Log Chart](images/foodLog2.png)
+
+---
+
+### 6. Progress Report
+
+Consolidates body-record history into charts and triggers an AI progress evaluation.
+
+**Key metric cards:** current weight (delta vs. first record, colour-inverted for lose-fat goals), BMI, body fat %, total record days.
+
+**Trend charts (tabbed):**
+- Weight trend over time
+- Weight + body fat % dual-axis overlay
+
+**AI Progress Evaluation:**
+- Triggered by a button; calls `run_plan(mode="progress")` passing the last 90 body records
+- Displays: trend badge (✅ Positive / ⚠️ Negative / ℹ️ Stable), overall assessment, trend detail, actionable plan-adjustment suggestions (bulleted list), and a motivational message
+
+**Plan summary:** shows whether an active fitness plan (split type) and nutrition plan (daily calories + P/C/F macros) are in place.
+
+![Progress Report](images/progressReport1.png)
+![Progress Report AI Evaluation](images/progressReport2.png)
+
+---
+
+### 7. AI Chat
+
+A free-form conversational assistant that is fully aware of the user's current profile and plans.
+
+**Context injection (per turn):** `CHAT_SYSTEM_PROMPT` is extended at runtime with:
+- User profile: name, age, gender, height, activity level, goal, health notes
+- Active fitness plan summary: split type + weekly summary
+- Active nutrition plan summary: daily calories + macro targets
+
+This context is injected fresh as a `SystemMessage` on every turn — it is not stored in chat history, so it always reflects the latest saved data.
+
+**Streaming responses:** replies are rendered via `st.write_stream()` for a real-time typing effect.
+
+**Session management:**
+- Chat history is kept in `st.session_state.chat_messages`; the session opens with a canned welcome message
+- A sidebar "Clear Chat" button resets the history and reruns the page
+
+The `ChatAnthropic` client is cached via `@st.cache_resource` so it is created only once per Streamlit session.
+
+![AI Chat](images/aiChat.png)
 ---
 
 ## Tech Stack
@@ -417,145 +559,3 @@ All tuneable values live in `utils/config.py` and are read from environment vari
 
 ---
 
-## Application Pages
-
-
-### 1. Profile
-
-Collects all personal data needed to personalise the AI-generated plans.
-
-**Fields:**
-- Basic info: name, age, gender, height (cm), current weight (kg)
-- Activity level: Sedentary / Lightly Active / Moderately Active / Active / Very Active
-- Fitness goal: 🔥 Lose Fat / 💪 Gain Muscle / ⚖️ Maintain Shape / 🏃 Improve Endurance
-- Training days per week (slider: 1–6)
-- Health notes: injuries, dietary restrictions, contraindications
-
-On save, the profile is upserted in the database and key fields are synced to `st.session_state` for quick access by other pages within the same session.
-
-![Profile Page](images/profile.png)
-
----
-
-### 2. Body Tracking
-
-Logs periodic body measurements and visualises historical trends.
-
-**Add New Record (collapsible form):**
-- Required: weight (kg) — BMI is auto-computed from stored height
-- Optional: body fat %, muscle mass (kg), waist / hip / chest circumferences (cm), free-text notes
-
-
-**Historical Trends:**
-- Weight trend line chart
-- Dual-axis chart: weight (primary Y) + body fat % (secondary Y)
-- Latest-record metric cards: weight, BMI, body fat %, recorded time
-
-![Body Tracking](images/bodyTracking1.png)
-![Body Tracking Charts](images/bodyTracking2.png)
-
----
-
-### 3. Fitness Plan
-
-Displays the active AI-generated weekly training plan and triggers plan regeneration.
-
-**Plan display:**
-- Split type and weekly summary banner
-- Tab-per-weekday layout — each training day lists exercises with sets × reps, rest time, and coaching tips; rest days show a recovery reminder
-- "Progression Tips" expander with plan-level guidance
-
-**Generate New Plan:**
-- Adjust goal (Lose Fat / Gain Muscle / Maintain / Endurance), training days per week, and current weight
-- Triggers `run_plan(mode="full")` — the full LangGraph pipeline (profile analysis → fitness plan → nutrition plan)
-- A spinner with status message is shown during generation; the button is disabled to prevent duplicate submissions
-- On success, the new plan is saved to the database and the page refreshes immediately
-
-![Fitness Plan](images/fitnessPlan1.png)
-![Fitness Plan Detail](images/fitnessPlan2.png)
-
----
-
-### 4. Nutrition Plan
-
-Displays the active AI-generated daily meal plan and triggers nutrition-only regeneration.
-
-**Plan display:**
-- Macro summary metric cards: daily calories, protein (g), carbohydrates (g), fat (g)
-- Macro distribution donut chart (calorie share: protein × 4 / carbs × 4 / fat × 9)
-- Tabs for Breakfast / Lunch / Dinner / Snack — each tab shows a food dataframe (food name, amount, calories, P/C/F) and a per-meal coaching tip
-- "Diet Tips" expander with plan-level dietary guidance
-
-**Generate New Nutrition Plan:**
-- Adjust goal and current weight
-- Triggers `run_plan(mode="nutrition")` — nutrition-only LangGraph pipeline (profile analysis → nutrition plan only), faster than regenerating the full plan
-- Same duplicate-submission guard as the Fitness Plan page
-
-![Nutrition Plan](images/nutritionPlan1.png)
-![Nutrition Plan Detail](images/nutritionPlan2.png)
-
----
-
-### 5. Food Log
-
-Logs individual meal entries for any selected date and tracks cumulative daily intake.
-
-**Daily summary (top of page):**
-- Date picker — defaults to today; all data below updates when the date changes
-- Metric cards: today's calories (with delta vs. plan target), protein (g), carbohydrates (g), fat (g)
-- Bar chart of calories by meal type, with a dashed target-calorie reference line (from the active nutrition plan)
-
-**Add Food Entry form:**
-- Meal type: Breakfast / Lunch / Dinner / Snack
-- Food name (free text), amount (g)
-- Manual macro entry: calories (kcal), protein (g), carbohydrates (g), fat (g)
-- `logged_at` is stored as a UTC-naive datetime combining the selected date with the current wall-clock time, so entries always appear under the correct calendar day
-
-**Food log table:** full list of entries for the selected date, grouped by meal type.
-
-![Food Log](images/foodLog1.png)
-![Food Log Chart](images/foodLog2.png)
-
----
-
-### 6. Progress Report
-
-Consolidates body-record history into charts and triggers an AI progress evaluation.
-
-**Key metric cards:** current weight (delta vs. first record, colour-inverted for lose-fat goals), BMI, body fat %, total record days.
-
-**Trend charts (tabbed):**
-- Weight trend over time
-- Weight + body fat % dual-axis overlay
-
-**AI Progress Evaluation:**
-- Triggered by a button; calls `run_plan(mode="progress")` passing the last 90 body records
-- Displays: trend badge (✅ Positive / ⚠️ Negative / ℹ️ Stable), overall assessment, trend detail, actionable plan-adjustment suggestions (bulleted list), and a motivational message
-
-**Plan summary:** shows whether an active fitness plan (split type) and nutrition plan (daily calories + P/C/F macros) are in place.
-
-![Progress Report](images/progressReport1.png)
-![Progress Report AI Evaluation](images/progressReport2.png)
-
----
-
-### 7. AI Chat
-
-A free-form conversational assistant that is fully aware of the user's current profile and plans.
-
-**Context injection (per turn):** `CHAT_SYSTEM_PROMPT` is extended at runtime with:
-- User profile: name, age, gender, height, activity level, goal, health notes
-- Active fitness plan summary: split type + weekly summary
-- Active nutrition plan summary: daily calories + macro targets
-
-This context is injected fresh as a `SystemMessage` on every turn — it is not stored in chat history, so it always reflects the latest saved data.
-
-**Streaming responses:** replies are rendered via `st.write_stream()` for a real-time typing effect.
-
-**Session management:**
-- Chat history is kept in `st.session_state.chat_messages`; the session opens with a canned welcome message
-- A sidebar "Clear Chat" button resets the history and reruns the page
-
-The `ChatAnthropic` client is cached via `@st.cache_resource` so it is created only once per Streamlit session.
-
-![AI Chat](images/aiChat.png)
