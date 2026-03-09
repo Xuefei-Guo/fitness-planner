@@ -1,54 +1,109 @@
-"""节点: LLM 评估用户进度并给出建议"""
-import os
+"""
+Node: Progress Evaluator
+================================================================================
+Summary
+-------
+A LangGraph node that uses an LLM to evaluate a user's fitness progress and
+generate actionable adjustment recommendations.
+
+The public entry point is `evaluate_progress(state)`, which reads user profile,
+health metrics, and historical body records from `FitnessPlannerState`, calls
+the LLM with a structured prompt, parses the JSON response, and writes the
+result back into `state["summary"]` as a JSON string.
+
+Workflow
+--------
+1. Extract `user_profile`, `health_metrics`, and `body_records` from state.
+2. Guard against empty `body_records` — return a clear "insufficient data"
+   response immediately rather than sending a meaningless prompt to the LLM.
+3. Build a structured prompt injecting user context and the full record history.
+4. Invoke the LLM (no tools; pure generation) with `PROGRESS_EVAL_SYSTEM_PROMPT`
+   as the system message.
+5. Parse the JSON response via `extract_json`; on failure log the error and
+   return a safe fallback dict containing the error message.
+6. Serialize the evaluation dict to a JSON string and store under `summary`.
+
+LLM output schema
+-----------------
+{
+  "assessment"  : str  — overall progress conclusion,
+  "trend"       : "positive" | "negative" | "stable",
+  "trend_detail": str  — explanation of the trend,
+  "adjustments" : list[str] — specific plan adjustment suggestions,
+  "motivation"  : str  — encouraging message for the user
+}
+
+State keys consumed
+-------------------
+- user_profile : name, (any fields shown to LLM)
+- health_metrics: bmi
+- body_records  : list of historical weight/measurement entries
+- fitness_goal  : lose_fat | gain_muscle | maintain | endurance
+
+State keys produced
+-------------------
+- summary      : JSON string of the evaluation dict
+- current_step : "progress_evaluated"
+"""
 import json
-from langchain_openai import ChatOpenAI
+import logging
+from functools import lru_cache
+
+from langchain_anthropic import ChatAnthropic
 from langchain_core.messages import HumanMessage, SystemMessage
+
 from agents.state import FitnessPlannerState
 from utils.prompts import PROGRESS_EVAL_SYSTEM_PROMPT
+from utils.json_utils import extract_json
+from utils.config import ANTHROPIC_MODEL, LLM_TIMEOUT, LLM_TEMPERATURE_EVAL
+
+
+@lru_cache(maxsize=1)
+def _get_llm() -> ChatAnthropic:
+    """Return a cached ChatAnthropic instance (one per process)."""
+    return ChatAnthropic(model=ANTHROPIC_MODEL, temperature=LLM_TEMPERATURE_EVAL, timeout=LLM_TIMEOUT)
+
+_logger = logging.getLogger(__name__)
 
 
 def evaluate_progress(state: FitnessPlannerState) -> FitnessPlannerState:
-    """分析历史记录，生成进度评估和调整建议"""
+    """Analyze historical body records and generate a progress evaluation with adjustment recommendations."""
     profile = state.get("user_profile", {})
     metrics = state.get("health_metrics", {})
-    messages_history = state.get("messages", [])
+    body_records = state.get("body_records", [])
 
-    # 从消息中提取进度数据
-    progress_data = None
-    for msg in reversed(messages_history):
-        content = getattr(msg, "content", "")
-        if isinstance(content, str) and "body_records" in content:
-            try:
-                progress_data = json.loads(content)
-                break
-            except Exception:
-                pass
+    if not body_records:
+        evaluation = {
+            "assessment": "No body records available yet. Start logging your measurements to track progress.",
+            "trend": "stable",
+            "trend_detail": "Insufficient data",
+            "adjustments": [],
+            "motivation": "Log your first measurement to get started!",
+        }
+        return {**state, "summary": json.dumps(evaluation, ensure_ascii=False), "current_step": "progress_evaluated"}
 
-    llm = ChatOpenAI(
-        model=os.getenv("OPENAI_MODEL", "gpt-4o-mini"),
-        temperature=0.4,
-    )
+    llm = _get_llm()
 
     user_content = f"""
-用户: {profile.get("name", "用户")}
-目标: {state.get("fitness_goal", "maintain")}
-当前 BMI: {metrics.get("bmi", "未知")}
+User: {profile.get("name", "User")}
+Goal: {state.get("fitness_goal", "maintain")}
+Current BMI: {metrics.get("bmi", "Unknown")}
 
-进度数据: {json.dumps(progress_data or {}, ensure_ascii=False)}
+Progress data: {json.dumps(body_records, ensure_ascii=False, default=str)}
 
-请提供：
-1. 进度评估（是否按预期进行）
-2. 数据趋势分析
-3. 计划调整建议
-4. 激励语
+Please provide:
+1. Progress assessment (whether it is proceeding as expected)
+2. Data trend analysis
+3. Plan adjustment recommendations
+4. Motivational message
 
-返回 JSON：
+Return JSON:
 {{
-  "assessment": "评估结论",
+  "assessment": "assessment conclusion",
   "trend": "positive/negative/stable",
-  "trend_detail": "趋势详情",
-  "adjustments": ["建议1", "建议2"],
-  "motivation": "激励语"
+  "trend_detail": "trend details",
+  "adjustments": ["suggestion 1", "suggestion 2"],
+  "motivation": "motivational message"
 }}
 """
 
@@ -58,14 +113,17 @@ def evaluate_progress(state: FitnessPlannerState) -> FitnessPlannerState:
     ]
 
     try:
+        _logger.info("progress_evaluator: calling LLM")
         response = llm.invoke(messages)
-        content = response.content
-        if "```json" in content:
-            content = content.split("```json")[1].split("```")[0]
-        elif "```" in content:
-            content = content.split("```")[1].split("```")[0]
-        evaluation = json.loads(content.strip())
+        content = response.content if isinstance(response.content, str) else response.content[0].get("text", "")
+        _logger.info(
+            "progress_evaluator: call succeeded, response length=%s chars, preview=%r",
+            len(content),
+            content[:100],
+        )
+        evaluation = extract_json(content)
     except Exception as e:
-        evaluation = {"assessment": "评估暂时不可用", "error": str(e)}
+        _logger.error("Progress evaluation failed", exc_info=True)
+        evaluation = {"assessment": "Evaluation temporarily unavailable", "error": str(e)}
 
     return {**state, "summary": json.dumps(evaluation, ensure_ascii=False), "current_step": "progress_evaluated"}

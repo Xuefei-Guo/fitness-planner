@@ -1,4 +1,4 @@
-"""启动入口: 运行 streamlit 应用"""
+"""Entry point: run the Streamlit application"""
 import subprocess
 import sys
 from pathlib import Path

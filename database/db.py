@@ -1,12 +1,47 @@
-"""数据库连接与 CRUD 操作"""
-import os
+"""
+Database layer — connection, session management, and CRUD operations
+================================================================================
+Summary
+-------
+Provides the SQLAlchemy engine, session factory, and all CRUD helpers used by
+the Streamlit pages and agent nodes.  The database is a local SQLite file
+stored alongside this module (`fitness.db`).
+
+Session management
+------------------
+Two context managers are provided:
+- `get_write_session()`: commits on clean exit, rolls back on exception.
+- `get_read_session()`: no commit, closes immediately after reads.
+All CRUD helpers use one of these internally — callers never manage sessions directly.
+
+Single-user design
+------------------
+`upsert_profile` / `get_profile` treat the database as single-user: the first
+`UserProfile` row is always used.  All other tables use `user_id` FK so the
+schema is ready for multi-user if needed.
+
+CRUD helpers
+------------
+- UserProfile  : upsert_profile, get_profile
+- BodyRecord   : add_body_record, get_body_records (latest N, default 90)
+- FitnessPlan  : save_fitness_plan (deactivates prior plans), get_active_fitness_plan
+- NutritionPlan: save_nutrition_plan (deactivates prior plans), get_active_nutrition_plan
+- FoodLog      : add_food_log, get_food_logs (filtered by calendar date)
+
+Initialisation
+--------------
+`init_db()` creates all tables via `Base.metadata.create_all` and is called
+both explicitly from `app.py` and automatically on module import so that every
+Streamlit page can access the DB regardless of execution order.
+"""
+from datetime import datetime as dt, date, time
 from pathlib import Path
 from contextlib import contextmanager
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker, Session
 from database.models import Base, UserProfile, BodyRecord, FitnessPlan, NutritionPlan, FoodLog
 
-# 数据库文件路径
+# Database file path
 DB_DIR = Path(__file__).parent
 DB_PATH = DB_DIR / "fitness.db"
 
@@ -15,13 +50,13 @@ SessionLocal = sessionmaker(bind=engine, autoflush=False, autocommit=False, expi
 
 
 def init_db():
-    """初始化数据库，创建所有表"""
+    """Initialize the database and create all tables."""
     Base.metadata.create_all(engine)
 
 
 @contextmanager
-def get_session():
-    """数据库 Session 上下文管理器"""
+def get_write_session():
+    """Write session context manager (commit/rollback/close)."""
     session: Session = SessionLocal()
     try:
         yield session
@@ -33,10 +68,20 @@ def get_session():
         session.close()
 
 
+@contextmanager
+def get_read_session():
+    """Read-only session context manager (close only, no commit)."""
+    session: Session = SessionLocal()
+    try:
+        yield session
+    finally:
+        session.close()
+
+
 # ─── UserProfile ──────────────────────────────────────────────────────────────
 
 def upsert_profile(data: dict) -> UserProfile:
-    with get_session() as s:
+    with get_write_session() as s:
         profile = s.query(UserProfile).first()
         if profile:
             for k, v in data.items():
@@ -50,14 +95,14 @@ def upsert_profile(data: dict) -> UserProfile:
 
 
 def get_profile() -> UserProfile | None:
-    with get_session() as s:
+    with get_read_session() as s:
         return s.query(UserProfile).first()
 
 
 # ─── BodyRecord ───────────────────────────────────────────────────────────────
 
 def add_body_record(user_id: int, data: dict) -> BodyRecord:
-    with get_session() as s:
+    with get_write_session() as s:
         record = BodyRecord(user_id=user_id, **data)
         s.add(record)
         s.flush()
@@ -66,7 +111,7 @@ def add_body_record(user_id: int, data: dict) -> BodyRecord:
 
 
 def get_body_records(user_id: int, limit: int = 90) -> list[BodyRecord]:
-    with get_session() as s:
+    with get_read_session() as s:
         return (
             s.query(BodyRecord)
             .filter(BodyRecord.user_id == user_id)
@@ -79,9 +124,9 @@ def get_body_records(user_id: int, limit: int = 90) -> list[BodyRecord]:
 # ─── FitnessPlan ──────────────────────────────────────────────────────────────
 
 def save_fitness_plan(user_id: int, plan_data: dict, notes: str = "") -> FitnessPlan:
-    with get_session() as s:
-        # 将旧计划标记为非活跃
-        s.query(FitnessPlan).filter(FitnessPlan.user_id == user_id).update({"is_active": 0})
+    with get_write_session() as s:
+        # Mark old plans as inactive
+        s.query(FitnessPlan).filter(FitnessPlan.user_id == user_id).update({"is_active": False})
         plan = FitnessPlan(user_id=user_id, plan_data=plan_data, notes=notes)
         s.add(plan)
         s.flush()
@@ -90,10 +135,10 @@ def save_fitness_plan(user_id: int, plan_data: dict, notes: str = "") -> Fitness
 
 
 def get_active_fitness_plan(user_id: int) -> FitnessPlan | None:
-    with get_session() as s:
+    with get_read_session() as s:
         return (
             s.query(FitnessPlan)
-            .filter(FitnessPlan.user_id == user_id, FitnessPlan.is_active == 1)
+            .filter(FitnessPlan.user_id == user_id, FitnessPlan.is_active.is_(True))
             .order_by(FitnessPlan.created_at.desc())
             .first()
         )
@@ -102,8 +147,8 @@ def get_active_fitness_plan(user_id: int) -> FitnessPlan | None:
 # ─── NutritionPlan ────────────────────────────────────────────────────────────
 
 def save_nutrition_plan(user_id: int, data: dict) -> NutritionPlan:
-    with get_session() as s:
-        s.query(NutritionPlan).filter(NutritionPlan.user_id == user_id).update({"is_active": 0})
+    with get_write_session() as s:
+        s.query(NutritionPlan).filter(NutritionPlan.user_id == user_id).update({"is_active": False})
         plan = NutritionPlan(user_id=user_id, **data)
         s.add(plan)
         s.flush()
@@ -112,10 +157,10 @@ def save_nutrition_plan(user_id: int, data: dict) -> NutritionPlan:
 
 
 def get_active_nutrition_plan(user_id: int) -> NutritionPlan | None:
-    with get_session() as s:
+    with get_read_session() as s:
         return (
             s.query(NutritionPlan)
-            .filter(NutritionPlan.user_id == user_id, NutritionPlan.is_active == 1)
+            .filter(NutritionPlan.user_id == user_id, NutritionPlan.is_active.is_(True))
             .order_by(NutritionPlan.created_at.desc())
             .first()
         )
@@ -124,7 +169,7 @@ def get_active_nutrition_plan(user_id: int) -> NutritionPlan | None:
 # ─── FoodLog ──────────────────────────────────────────────────────────────────
 
 def add_food_log(user_id: int, data: dict) -> FoodLog:
-    with get_session() as s:
+    with get_write_session() as s:
         log = FoodLog(user_id=user_id, **data)
         s.add(log)
         s.flush()
@@ -133,11 +178,11 @@ def add_food_log(user_id: int, data: dict) -> FoodLog:
 
 
 def get_food_logs(user_id: int, date_str: str) -> list[FoodLog]:
-    """获取某天的饮食记录（date_str: YYYY-MM-DD）"""
-    from datetime import datetime as dt
-    start_dt = dt.fromisoformat(f"{date_str} 00:00:00")
-    end_dt   = dt.fromisoformat(f"{date_str} 23:59:59")
-    with get_session() as s:
+    """Fetch food logs for a given day (date_str: YYYY-MM-DD)."""
+    day = date.fromisoformat(date_str)
+    start_dt = dt.combine(day, time.min)
+    end_dt   = dt.combine(day, time.max)
+    with get_read_session() as s:
         return (
             s.query(FoodLog)
             .filter(
@@ -148,3 +193,7 @@ def get_food_logs(user_id: int, date_str: str) -> list[FoodLog]:
             .order_by(FoodLog.logged_at)
             .all()
         )
+
+
+# Auto-initialize the database on module import (ensures all pages can access the DB regardless of execution order)
+init_db()

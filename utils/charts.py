@@ -1,4 +1,34 @@
-"""Plotly 图表工具函数"""
+"""
+Plotly Chart Utility Functions
+================================================================================
+Summary
+-------
+Reusable Plotly figure factories called by the Streamlit pages.
+
+Functions
+---------
+plot_weight_trend(records)
+    Line chart of weight (kg) over time.  Used on page 6.
+
+plot_body_composition(records)
+    Dual-axis line chart: weight (kg) on the primary Y-axis, body fat percentage
+    on the secondary Y-axis.  Rows missing body_fat_pct are dropped.
+    Used on page 6.
+
+plot_nutrition_macros(protein_g, carbs_g, fat_g)
+    Donut pie chart of macro calorie contributions (protein ×4, carbs ×4, fat ×9).
+    Used on page 4.
+
+plot_daily_food_log(food_logs, target_calories)
+    Grouped bar chart of calorie intake by meal type for a single day.
+    When target_calories > 0 a dashed horizontal reference line is added.
+    Used on page 5.
+
+plot_progress_radar(metrics)
+    Radar (spider) chart of five composite scores (0–100): weight management,
+    nutrition balance, training consistency, sleep quality, overall status.
+    Defaults missing scores to 60.
+"""
 import pandas as pd
 import plotly.graph_objects as go
 import plotly.express as px
@@ -6,15 +36,15 @@ from plotly.subplots import make_subplots
 
 
 def plot_weight_trend(records: list[dict]) -> go.Figure:
-    """体重趋势折线图"""
+    """Weight trend line chart"""
     if not records:
-        return go.Figure().add_annotation(text="暂无数据", showarrow=False)
+        return go.Figure().add_annotation(text="No data available", showarrow=False)
 
     df = pd.DataFrame(records).sort_values("recorded_at")
     fig = px.line(
         df, x="recorded_at", y="weight_kg",
-        title="体重变化趋势",
-        labels={"recorded_at": "日期", "weight_kg": "体重 (kg)"},
+        title="Weight Trend",
+        labels={"recorded_at": "Date", "weight_kg": "Weight (kg)"},
         markers=True,
     )
     fig.update_traces(line_color="#4CAF50", line_width=2)
@@ -23,9 +53,9 @@ def plot_weight_trend(records: list[dict]) -> go.Figure:
 
 
 def plot_body_composition(records: list[dict]) -> go.Figure:
-    """体重 + 体脂率双轴图"""
+    """Weight + body fat percentage dual-axis chart"""
     if not records:
-        return go.Figure().add_annotation(text="暂无数据", showarrow=False)
+        return go.Figure().add_annotation(text="No data available", showarrow=False)
 
     df = pd.DataFrame(records).sort_values("recorded_at")
     df = df.dropna(subset=["body_fat_pct"])
@@ -33,24 +63,24 @@ def plot_body_composition(records: list[dict]) -> go.Figure:
     fig = make_subplots(specs=[[{"secondary_y": True}]])
     fig.add_trace(
         go.Scatter(x=df["recorded_at"], y=df["weight_kg"],
-                   name="体重 (kg)", line=dict(color="#4CAF50")),
+                   name="Weight (kg)", line=dict(color="#4CAF50")),
         secondary_y=False,
     )
     fig.add_trace(
         go.Scatter(x=df["recorded_at"], y=df["body_fat_pct"],
-                   name="体脂率 (%)", line=dict(color="#FF5722", dash="dot")),
+                   name="Body Fat (%)", line=dict(color="#FF5722", dash="dot")),
         secondary_y=True,
     )
-    fig.update_layout(title="体重与体脂率变化", hovermode="x unified")
-    fig.update_yaxes(title_text="体重 (kg)", secondary_y=False)
-    fig.update_yaxes(title_text="体脂率 (%)", secondary_y=True)
+    fig.update_layout(title="Weight & Body Fat Trend", hovermode="x unified")
+    fig.update_yaxes(title_text="Weight (kg)", secondary_y=False)
+    fig.update_yaxes(title_text="Body Fat (%)", secondary_y=True)
     return fig
 
 
 def plot_nutrition_macros(protein_g: float, carbs_g: float, fat_g: float) -> go.Figure:
-    """宏量营养素饼图"""
-    labels = ["蛋白质", "碳水化合物", "脂肪"]
-    values = [protein_g * 4, carbs_g * 4, fat_g * 9]  # 转换为热量
+    """Macronutrient pie chart"""
+    labels = ["Protein", "Carbohydrates", "Fat"]
+    values = [protein_g * 4, carbs_g * 4, fat_g * 9]  # Convert to calories
     colors = ["#4CAF50", "#2196F3", "#FF9800"]
 
     fig = go.Figure(data=[go.Pie(
@@ -59,17 +89,17 @@ def plot_nutrition_macros(protein_g: float, carbs_g: float, fat_g: float) -> go.
         textinfo="label+percent",
         hole=0.4,
     )])
-    fig.update_layout(title="每日宏量营养素热量分布 (kcal)")
+    fig.update_layout(title="Daily Macronutrient Calorie Distribution (kcal)")
     return fig
 
 
 def plot_daily_food_log(food_logs: list[dict], target_calories: int = 0) -> go.Figure:
-    """每日饮食热量 vs 目标柱状图"""
+    """Daily food intake calories vs. target bar chart"""
     if not food_logs:
-        return go.Figure().add_annotation(text="今日暂无饮食记录", showarrow=False)
+        return go.Figure().add_annotation(text="No food logs for today", showarrow=False)
 
     meal_order = ["breakfast", "lunch", "dinner", "snack"]
-    meal_labels = {"breakfast": "早餐", "lunch": "午餐", "dinner": "晚餐", "snack": "加餐"}
+    meal_labels = {"breakfast": "Breakfast", "lunch": "Lunch", "dinner": "Dinner", "snack": "Snack"}
 
     by_meal: dict[str, float] = {}
     for log in food_logs:
@@ -81,26 +111,25 @@ def plot_daily_food_log(food_logs: list[dict], target_calories: int = 0) -> go.F
     labels = [meal_labels.get(m, m) for m in meals]
 
     fig = go.Figure()
-    fig.add_trace(go.Bar(x=labels, y=cals, name="实际摄入", marker_color="#4CAF50"))
+    fig.add_trace(go.Bar(x=labels, y=cals, name="Actual Intake", marker_color="#4CAF50"))
 
     if target_calories:
-        total_actual = sum(cals)
         fig.add_hline(
             y=target_calories, line_dash="dash", line_color="#FF5722",
-            annotation_text=f"目标 {target_calories} kcal",
+            annotation_text=f"Target {target_calories} kcal",
         )
 
     fig.update_layout(
-        title="今日各餐热量摄入",
-        xaxis_title="餐次",
-        yaxis_title="热量 (kcal)",
+        title="Today's Calorie Intake by Meal",
+        xaxis_title="Meal",
+        yaxis_title="Calories (kcal)",
     )
     return fig
 
 
 def plot_progress_radar(metrics: dict) -> go.Figure:
-    """进度雷达图（指标综合评分）"""
-    categories = ["体重管理", "营养均衡", "训练坚持", "睡眠质量", "整体状态"]
+    """Progress radar chart (composite metric scores)"""
+    categories = ["Weight Management", "Nutrition Balance", "Training Consistency", "Sleep Quality", "Overall Status"]
     values = [
         metrics.get("weight_score", 60),
         metrics.get("nutrition_score", 60),
@@ -108,7 +137,7 @@ def plot_progress_radar(metrics: dict) -> go.Figure:
         metrics.get("sleep_score", 60),
         metrics.get("overall_score", 60),
     ]
-    values += values[:1]  # 闭合雷达图
+    values += values[:1]  # close the radar polygon
     categories += categories[:1]
 
     fig = go.Figure(data=go.Scatterpolar(
@@ -117,6 +146,6 @@ def plot_progress_radar(metrics: dict) -> go.Figure:
     ))
     fig.update_layout(
         polar=dict(radialaxis=dict(visible=True, range=[0, 100])),
-        title="综合状态评估",
+        title="Overall Status Assessment",
     )
     return fig

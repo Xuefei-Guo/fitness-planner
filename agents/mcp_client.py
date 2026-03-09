@@ -1,26 +1,57 @@
 """
-MCP Client factory module.
+MCP Client factory module
+================================================================================
+Summary
+-------
+Central module that wires up MCP stdio servers to the rest of the application.
+Provides three things:
 
-In langchain-mcp-adapters 0.2.1, MultiServerMCPClient is no longer an async
-context manager. Each get_tools() / tool.ainvoke() call spawns its own stdio
-session, so we instantiate the client once and call get_tools() freely.
+1. **Server registry** (`_ALL_SERVER_CONFIGS`)
+   Defines command/args for each MCP server (calculator, exercise, nutrition).
+   `make_client(servers)` instantiates a `MultiServerMCPClient` restricted to
+   the requested subset, avoiding unnecessary stdio processes.
 
-run_async() bridges async coroutines into synchronous LangGraph nodes by
-running asyncio.run() in a dedicated thread, isolating it from any outer
-event loop (e.g. Streamlit's).
+2. **Async → sync bridge** (`run_async`)
+   LangGraph nodes and Streamlit callbacks are synchronous. `run_async(coro)`
+   executes any async coroutine safely by spinning up a dedicated thread with
+   its own `asyncio.run()` event loop, fully isolated from any outer loop
+   (e.g., Streamlit's or Jupyter's).  Exceptions propagate normally.
+
+3. **Tool-call helpers** (`call_tool`, `parse_tool_result`, `get_tools_for_agent`)
+   - `parse_tool_result` normalises the raw content-block list returned by
+     `tool.ainvoke()` into a plain Python dict or list, handling both single-
+     and multi-block responses.
+   - `call_tool` looks up a named tool inside a client, invokes it, and returns
+     the parsed result.  Accepts an optional pre-fetched `tools` list so that
+     callers who already hold the tool list (e.g. after a prior `get_tools()`
+     call) can skip the redundant stdio round-trip.
+   - `get_tools_for_agent` is a convenience wrapper that returns all
+     LangChain-compatible tools from a given set of servers, ready to pass
+     directly to `create_agent`.
 """
 
 import sys
+import os
 import asyncio
-import threading
 import json
 from pathlib import Path
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
 from langchain_mcp_adapters.client import MultiServerMCPClient
 
 BASE_DIR = Path(__file__).parent.parent
 PYTHON = sys.executable   # Use venv Python so mcp / fastmcp are importable
+
+
+# Subprocess environment: inject project root into PYTHONPATH so MCP servers
+# can import from utils/, database/, etc.
+_SERVER_ENV = {**os.environ, "PYTHONPATH": str(BASE_DIR)}
+
+
+# Shared bounded executor for async->sync bridging to avoid creating
+# unbounded short-lived threads under concurrent requests.
+_ASYNC_BRIDGE_EXECUTOR = ThreadPoolExecutor(max_workers=8, thread_name_prefix="mcp-async")
 
 
 # ─── Server configs ──────────────────────────────────────────────────────────
@@ -30,16 +61,19 @@ _ALL_SERVER_CONFIGS = {
         "command": PYTHON,
         "args": [str(BASE_DIR / "mcp_servers" / "calculator_server.py")],
         "transport": "stdio",
+        "env": _SERVER_ENV,
     },
     "exercise": {
         "command": PYTHON,
         "args": [str(BASE_DIR / "mcp_servers" / "exercise_server.py")],
         "transport": "stdio",
+        "env": _SERVER_ENV,
     },
     "nutrition": {
         "command": PYTHON,
         "args": [str(BASE_DIR / "mcp_servers" / "nutrition_server.py")],
         "transport": "stdio",
+        "env": _SERVER_ENV,
     },
 }
 
@@ -65,22 +99,8 @@ def run_async(coro) -> Any:
     (LangGraph node / Streamlit). Runs asyncio.run() in a new thread
     to avoid conflicts with any existing event loop.
     """
-    result: list[Any] = []
-    exc: list[BaseException] = []
-
-    def _target():
-        try:
-            result.append(asyncio.run(coro))
-        except BaseException as e:  # noqa: BLE001
-            exc.append(e)
-
-    t = threading.Thread(target=_target)
-    t.start()
-    t.join()
-
-    if exc:
-        raise exc[0]
-    return result[0]
+    future = _ASYNC_BRIDGE_EXECUTOR.submit(asyncio.run, coro)
+    return future.result()
 
 
 # ─── Tool call helpers ───────────────────────────────────────────────────────
@@ -128,9 +148,14 @@ def parse_tool_result(raw: Any) -> Any:
         return result
 
 
-async def call_tool(client: MultiServerMCPClient, tool_name: str, args: dict) -> Any:
-    """Look up a tool by name, invoke it, and return the parsed result."""
-    tools = await client.get_tools()
+async def call_tool(client: MultiServerMCPClient, tool_name: str, args: dict, *, tools: list | None = None) -> Any:
+    """Look up a tool by name, invoke it, and return the parsed result.
+
+    Pass a pre-fetched `tools` list to avoid a redundant `get_tools()` call
+    when the caller already holds the tool list from a prior invocation.
+    """
+    if tools is None:
+        tools = await client.get_tools()
     tools_by_name = {t.name: t for t in tools}
     if tool_name not in tools_by_name:
         raise ValueError(f"Tool '{tool_name}' not found. Available: {list(tools_by_name)}")
@@ -139,6 +164,6 @@ async def call_tool(client: MultiServerMCPClient, tool_name: str, args: dict) ->
 
 
 async def get_tools_for_agent(servers: list[str]) -> list:
-    """Return all LangChain-compatible tools from the given servers for use with create_react_agent."""
+    """Return all LangChain-compatible tools from the given servers, ready to pass to `create_agent`."""
     client = make_client(servers)
     return await client.get_tools()

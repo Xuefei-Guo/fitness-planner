@@ -1,47 +1,47 @@
-"""Streamlit 主入口"""
+"""Streamlit main entry point"""
+import os
 import streamlit as st
 from dotenv import load_dotenv
-load_dotenv()  # 加载 .env 文件
+load_dotenv()  # Load .env file
 
 from database.db import init_db
 
-# 初始化数据库
+# Initialize database
 init_db()
 
 st.set_page_config(
-    page_title="AI 健身营养助手",
+    page_title="AI Fitness & Nutrition Assistant",
     page_icon="💪",
     layout="wide",
     initial_sidebar_state="expanded",
 )
 
-st.title("💪 AI 健身营养助手")
+st.title("💪 AI Fitness & Nutrition Assistant")
 st.markdown("---")
 
 col1, col2, col3, col4 = st.columns(4)
 with col1:
-    st.info("👤 **用户资料**\n\n录入基本信息和健身目标")
+    st.info("👤 **Profile**\n\nEnter basic info and fitness goals")
 with col2:
-    st.info("📊 **身体追踪**\n\n记录每日体重和身体指标")
+    st.info("📊 **Body Tracking**\n\nLog daily weight and body metrics")
 with col3:
-    st.info("🏋️ **健身计划**\n\nAI 生成个性化训练计划")
+    st.info("🏋️ **Fitness Plan**\n\nAI-generated personalized training plan")
 with col4:
-    st.info("🥗 **营养计划**\n\nAI 定制每日饮食方案")
+    st.info("🥗 **Nutrition Plan**\n\nAI-customized daily meal plan")
 
 st.markdown("---")
 
 col5, col6, col7 = st.columns(3)
 with col5:
-    st.success("🍽️ **饮食日志**\n\n记录每餐，追踪营养摄入")
+    st.success("🍽️ **Food Log**\n\nLog meals and track nutritional intake")
 with col6:
-    st.success("📈 **进度报告**\n\n可视化进度，AI 评估反馈")
+    st.success("📈 **Progress Report**\n\nVisualize progress with AI feedback")
 with col7:
-    st.success("💬 **AI 助手**\n\n随时咨询健身营养问题")
+    st.success("💬 **AI Assistant**\n\nAsk fitness and nutrition questions anytime")
 
 st.markdown("---")
-st.markdown("👈 **请从左侧菜单选择功能开始使用**")
+st.markdown("👈 **Select a feature from the left menu to get started**")
 
-# 显示 .env 配置提示
-import os
-if not os.getenv("OPENAI_API_KEY"):
-    st.warning("⚠️ 未检测到 OPENAI_API_KEY，AI 生成功能将不可用。请在 `.env` 文件中配置 API Key。")
+# Show .env configuration warning
+if not os.getenv("ANTHROPIC_API_KEY"):
+    st.warning("⚠️ ANTHROPIC_API_KEY not detected. AI generation features will be unavailable. Please configure your API Key in the `.env` file.")

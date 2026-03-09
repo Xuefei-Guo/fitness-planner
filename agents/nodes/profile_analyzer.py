@@ -1,18 +1,58 @@
 """
-节点: 分析用户资料，通过 MCP calculator_server 计算健康指标。
+Node: Profile Analyzer
+================================================================================
+Summary
+-------
+A LangGraph node that computes all health metrics for a user by calling the MCP
+calculator server, then writes the results into the shared `FitnessPlannerState`.
 
-调用的 MCP Tools:
-  - calculate_bmi      → BMI 指数与分类
-  - calculate_tdee     → 基础代谢率 + 每日总消耗
-  - calculate_macros   → 按目标分配宏量营养素
+The public entry point is `analyze_profile(state)`, which reads `user_profile`
+and `fitness_goal` from state, delegates async work to `_async_analyze`, and
+writes the resulting metrics dict back under the `health_metrics` key.
+
+Workflow
+--------
+1. Concurrently call MCP `calculate_bmi` and `calculate_tdee` via
+   `asyncio.gather` to minimize latency.
+2. Call MCP `calculate_macros` with the TDEE value from step 1 to obtain
+   goal-adjusted daily macro targets.
+3. Compute ideal weight range inline from height (BMI 18.5–23.9 band).
+4. Merge all results into a single flat metrics dict and return.
+5. If any MCP call raises, fall back to `_fallback_calculate`, which replicates
+   the same formulas using local `utils.calc` functions.  The original exception
+   message is logged and stored under `health_metrics["_mcp_error"]` so
+   downstream nodes can detect degraded-mode operation.
+
+MCP Tools used (calculator_server)
+-----------------------------------
+- calculate_bmi    → bmi, bmi_category
+- calculate_tdee   → bmr, tdee, lose_fat_calories, gain_muscle_calories
+- calculate_macros → target_calories, protein_g, carbs_g, fat_g
+
+State keys consumed
+-------------------
+- user_profile : weight_kg, height_cm, age, gender, activity_level
+- fitness_goal : lose_fat | gain_muscle | maintain | endurance
+
+State keys produced
+-------------------
+- health_metrics : flat dict with all computed values (see above)
+- current_step   : "profile_analyzed"
 """
+import asyncio
+import logging
+
 from agents.state import FitnessPlannerState
 from agents.mcp_client import make_client, run_async, call_tool
+from utils.calc import calc_bmi, calc_bmr, calc_tdee, calc_macros
+
+_logger = logging.getLogger(__name__)
 
 
 async def _async_analyze(profile: dict, goal: str) -> dict:
-    """通过 MCP calculator server 计算所有健康指标，返回 metrics dict。"""
+    """Calculate all health metrics via MCP calculator server, returns a metrics dict."""
     client = make_client(["calculator"])
+    tools = await client.get_tools()
 
     weight = profile.get("weight_kg", 70)
     height = profile.get("height_cm", 170)
@@ -20,24 +60,23 @@ async def _async_analyze(profile: dict, goal: str) -> dict:
     gender = profile.get("gender", "male")
     activity = profile.get("activity_level", "moderate")
 
-    # ── 并发调用 BMI + TDEE ────────────────────────────────────────────────
-    import asyncio
+    # ── Concurrently call BMI + TDEE ─────────────────────────────────────
     bmi_result, tdee_result = await asyncio.gather(
-        call_tool(client, "calculate_bmi", {"weight_kg": weight, "height_cm": height}),
+        call_tool(client, "calculate_bmi", {"weight_kg": weight, "height_cm": height}, tools=tools),
         call_tool(client, "calculate_tdee", {
             "weight_kg": weight, "height_cm": height,
             "age": age, "gender": gender, "activity_level": activity,
-        }),
+        }, tools=tools),
     )
 
-    # ── 按目标计算宏量营养素 ───────────────────────────────────────────────
+    # ── Calculate macronutrients based on goal ───────────────────────────
     macros_result = await call_tool(client, "calculate_macros", {
         "tdee": tdee_result["tdee"],
         "goal": goal,
         "weight_kg": weight,
-    })
+    }, tools=tools)
 
-    # ── 理想体重范围 ──────────────────────────────────────────────────────
+    # ── Ideal weight range ────────────────────────────────────────────────
     h_m = height / 100
     ideal_min = round(18.5 * h_m ** 2, 1)
     ideal_max = round(23.9 * h_m ** 2, 1)
@@ -52,14 +91,21 @@ async def _async_analyze(profile: dict, goal: str) -> dict:
 
 
 def analyze_profile(state: FitnessPlannerState) -> FitnessPlannerState:
-    """LangGraph 同步节点：调用 MCP calculator server 计算健康指标。"""
+    """LangGraph sync node: call MCP calculator server to compute health metrics."""
     profile = state.get("user_profile", {})
     goal = state.get("fitness_goal", "maintain")
+
+    # Guard: weight and height are required for all downstream calculations
+    if not profile.get("weight_kg") or not profile.get("height_cm"):
+        error_msg = "Profile is missing required fields: weight_kg and height_cm must be provided."
+        _logger.error(error_msg)
+        return {**state, "health_metrics": {}, "current_step": "profile_analyzed", "error": error_msg}
 
     try:
         metrics = run_async(_async_analyze(profile, goal))
     except Exception as e:
-        # MCP 调用失败时回退到内联计算
+        _logger.error("MCP profile analysis failed, using fallback calculation", exc_info=True)
+        # Fall back to inline calculation if MCP call fails
         metrics = _fallback_calculate(profile, goal)
         metrics["_mcp_error"] = str(e)
 
@@ -67,43 +113,25 @@ def analyze_profile(state: FitnessPlannerState) -> FitnessPlannerState:
 
 
 def _fallback_calculate(profile: dict, goal: str) -> dict:
-    """MCP 不可用时的内联兜底计算。"""
+    """Inline fallback calculation when MCP is unavailable (uses the same utils.calc formulas as the MCP server)."""
     weight = profile.get("weight_kg", 70)
     height = profile.get("height_cm", 170)
     age = profile.get("age", 25)
     gender = profile.get("gender", "male")
     activity = profile.get("activity_level", "moderate")
 
+    bmi, bmi_cat = calc_bmi(weight, height)
+    bmr = calc_bmr(weight, height, age, gender)
+    tdee = calc_tdee(bmr, activity)
+    macros = calc_macros(tdee, goal, weight)
+
     h_m = height / 100
-    bmi = round(weight / h_m ** 2, 1)
-    bmi_cat = "偏轻" if bmi < 18.5 else "正常" if bmi < 24 else "超重" if bmi < 28 else "肥胖"
-
-    if gender.lower() in ("male", "男"):
-        bmr = 10 * weight + 6.25 * height - 5 * age + 5
-    else:
-        bmr = 10 * weight + 6.25 * height - 5 * age - 161
-
-    mult = {"sedentary": 1.2, "light": 1.375, "moderate": 1.55, "active": 1.725, "very_active": 1.9}
-    tdee = round(bmr * mult.get(activity, 1.55))
-
-    if goal == "lose_fat":
-        target_cal = tdee - 500
-        protein_g = round(weight * 2.2)
-    elif goal == "gain_muscle":
-        target_cal = tdee + 300
-        protein_g = round(weight * 2.0)
-    else:
-        target_cal = tdee
-        protein_g = round(weight * 1.8)
-
-    fat_g = round(target_cal * 0.25 / 9)
-    carbs_g = round((target_cal - protein_g * 4 - fat_g * 9) / 4)
-
     return {
         "bmi": bmi, "bmi_category": bmi_cat,
         "bmr": round(bmr), "tdee": tdee,
-        "target_calories": target_cal,
-        "protein_g": protein_g, "carbs_g": carbs_g, "fat_g": fat_g,
+        "lose_fat_calories": tdee - 500,
+        "gain_muscle_calories": tdee + 300,
+        **macros,
         "ideal_weight_min": round(18.5 * h_m ** 2, 1),
         "ideal_weight_max": round(23.9 * h_m ** 2, 1),
     }

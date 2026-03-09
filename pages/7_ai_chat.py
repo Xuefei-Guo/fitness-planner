@@ -1,87 +1,117 @@
-"""页面7: AI 对话助手"""
+"""
+Page 7: AI Chat Interface for Fitness & Nutrition Assistance
+================================================================================
+Summary
+-------
+Streamlit conversational chat page backed by a LangChain ChatAnthropic model.
+
+System context is built once per turn by `build_system_context()`:
+- Starts from `CHAT_SYSTEM_PROMPT` (base persona / instructions)
+- Appends the user's profile (name, age, gender, height, activity level, goal,
+  health notes) if a profile exists
+- Appends the active fitness plan (split type, weekly summary) if one exists
+- Appends the active nutrition plan (daily calories, macros) if one exists
+This gives the LLM full awareness of the user's current state without storing
+it in chat history (it is injected fresh as a SystemMessage on every turn).
+
+Conversation flow:
+- Chat history is kept in `st.session_state.chat_messages` as a list of
+  {role, content} dicts; session initialises with a canned welcome message
+- On each user submission the full history (as LangChain message objects) plus
+  the new user message is sent to the LLM via `llm.stream()` and rendered with
+  `st.write_stream()` for a streaming effect
+- The ChatAnthropic client is cached via `@st.cache_resource` so it is created
+  only once per Streamlit session rather than on every message
+- A sidebar button clears the chat history and reruns the page
+
+Requires ANTHROPIC_API_KEY to be set; shows an error and stops if missing.
+"""
 import os
 import streamlit as st
+from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
+from langchain_anthropic import ChatAnthropic
 from database.db import get_profile, get_active_fitness_plan, get_active_nutrition_plan
+from utils.config import ANTHROPIC_MODEL, LLM_TIMEOUT, LLM_TEMPERATURE_CHAT
+from utils.prompts import CHAT_SYSTEM_PROMPT
 
-st.set_page_config(page_title="AI 助手", page_icon="💬")
-st.title("💬 AI 健身营养助手")
-st.caption("随时向 AI 提问关于健身、营养、计划调整的任何问题")
+st.set_page_config(page_title="AI Chat", page_icon="💬")
+st.title("💬 AI Fitness & Nutrition Assistant")
+st.caption("Ask anything about fitness, nutrition, and plan adjustments at any time")
 
-if not os.getenv("OPENAI_API_KEY"):
-    st.error("❌ 未配置 OPENAI_API_KEY，请在 .env 文件中配置后重启应用")
+if not os.getenv("ANTHROPIC_API_KEY"):
+    st.error("❌ ANTHROPIC_API_KEY is not configured.")
     st.stop()
 
 profile = get_profile()
 
-# ── 构建系统上下文 ────────────────────────────────────────────────────────────
+@st.cache_resource
+def get_llm() -> ChatAnthropic:
+    return ChatAnthropic(
+        model=ANTHROPIC_MODEL,
+        temperature=LLM_TEMPERATURE_CHAT,
+        timeout=LLM_TIMEOUT,
+        streaming=True,
+    )
+
+
+# ── Build System Context ────────────────────────────────────────────────────────────
 def build_system_context() -> str:
-    from utils.prompts import CHAT_SYSTEM_PROMPT
     context = CHAT_SYSTEM_PROMPT
 
     if profile:
         context += f"""
 
-用户资料：
-- 姓名: {profile.name}，{profile.age}岁，{'男' if profile.gender == 'male' else '女'}
-- 身高: {profile.height_cm}cm，活动水平: {profile.activity_level}
-- 健身目标: {profile.goal}
-- 健康备注: {profile.health_notes or '无'}
+User Profile:
+- Name: {profile.name}, {profile.age} years old, {'Male' if profile.gender == 'male' else 'Female'}
+- Height: {profile.height_cm}cm, Activity Level: {profile.activity_level}
+- Fitness Goal: {profile.goal}
+- Health Notes: {profile.health_notes or 'None'}
 """
         fitness_plan = get_active_fitness_plan(profile.id)
         if fitness_plan and fitness_plan.plan_data:
             plan = fitness_plan.plan_data
-            context += f"\n当前健身计划: {plan.get('split_type', '')} — {plan.get('weekly_summary', '')}"
+            context += f"\nCurrent Fitness Plan: {plan.get('split_type', '')} — {plan.get('weekly_summary', '')}"
 
         nutrition_plan = get_active_nutrition_plan(profile.id)
         if nutrition_plan:
-            context += f"\n当前营养目标: {nutrition_plan.daily_calories}kcal/天，蛋白质{nutrition_plan.protein_g}g, 碳水{nutrition_plan.carbs_g}g, 脂肪{nutrition_plan.fat_g}g"
+            context += f"\nCurrent Nutrition Goal: {nutrition_plan.daily_calories}kcal/day, Protein: {nutrition_plan.protein_g}g, Carbs: {nutrition_plan.carbs_g}g, Fat: {nutrition_plan.fat_g}g"
 
     return context
 
 
-# ── 初始化消息历史 ────────────────────────────────────────────────────────────
+# ── Initialize Chat History ────────────────────────────────────────────────────────────
 if "chat_messages" not in st.session_state:
     st.session_state.chat_messages = []
-    welcome = "你好！我是你的 AI 健身营养助手 💪\n\n我已了解你的基本资料和当前计划，可以帮你：\n- 解答健身和营养问题\n- 解释当前计划的细节\n- 提供饮食和训练建议\n- 分析你的进度数据\n\n有什么想问的吗？"
+    welcome = "Hello! I'm your AI fitness and nutrition assistant 💪\n\nI've learned about your profile and current plan, and I can help you with:\n- Answering fitness and nutrition questions\n- Explaining details of your current plan\n- Providing dietary and training suggestions\n- Analyzing your progress data\n\nWhat would you like to know?"
     st.session_state.chat_messages.append({"role": "assistant", "content": welcome})
 
-# ── 显示历史消息 ──────────────────────────────────────────────────────────────
+# ── Show Chat History ──────────────────────────────────────────────────────────────
 for msg in st.session_state.chat_messages:
     with st.chat_message(msg["role"]):
         st.markdown(msg["content"])
 
-# ── 用户输入 ─────────────────────────────────────────────────────────────────
-if prompt := st.chat_input("输入你的问题..."):
+# ── User Input ─────────────────────────────────────────────────────────────────
+if prompt := st.chat_input("Enter your question..."):
     st.session_state.chat_messages.append({"role": "user", "content": prompt})
     with st.chat_message("user"):
         st.markdown(prompt)
 
-    # 调用 LLM
+    # Call LLM
     with st.chat_message("assistant"):
-        with st.spinner("思考中..."):
-            from langchain_openai import ChatOpenAI
-            from langchain_core.messages import HumanMessage, SystemMessage, AIMessage
-
-            llm = ChatOpenAI(
-                model=os.getenv("OPENAI_MODEL", "gpt-4o-mini"),
-                temperature=0.5,
-                streaming=True,
-            )
-
-            # 构建消息列表
+        with st.spinner("Thinking..."):
             lc_messages = [SystemMessage(content=build_system_context())]
-            for m in st.session_state.chat_messages[:-1]:  # 排除最新的用户消息
+            for m in st.session_state.chat_messages[:-1]:  # exclude the latest user message
                 if m["role"] == "user":
                     lc_messages.append(HumanMessage(content=m["content"]))
                 else:
                     lc_messages.append(AIMessage(content=m["content"]))
             lc_messages.append(HumanMessage(content=prompt))
 
-            response = st.write_stream(llm.stream(lc_messages))
+            response = st.write_stream(get_llm().stream(lc_messages))
 
     st.session_state.chat_messages.append({"role": "assistant", "content": response})
 
-# ── 清除历史 ──────────────────────────────────────────────────────────────────
-if st.sidebar.button("🗑️ 清除对话历史"):
+# ── Clear Chat History ──────────────────────────────────────────────────────────────────
+if st.sidebar.button("🗑️ Clear Chat History", type="secondary"):
     st.session_state.chat_messages = []
     st.rerun()
